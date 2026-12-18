@@ -9,4 +9,5 @@ parcelable TranscriberCapabilities {
     boolean cancellable;
     boolean modelReady;
     boolean streaming;
+    @nullable String modelName;
 }

@@ -397,6 +397,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         capabilities.cancellable = true
         capabilities.modelReady = info != null &&
             SherpaModel.isComplete(SherpaModel.dirFor(appContext, info.id), info)
+        capabilities.modelName = info?.displayName?.takeIf { capabilities.modelReady && it.isNotBlank() }
         capabilities.streaming = true
         return capabilities
     }

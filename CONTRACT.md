@@ -15,7 +15,7 @@ expected, not a bug: they are separately installable apps with different model s
 `getCapabilities()` is the way to tell them apart — a client that wants a specific model family can
 match on it instead of hardcoding a package name.
 
-Contract version: **5**
+Contract version: **6**
 
 ## Why this exists
 
@@ -155,6 +155,10 @@ of this document throws `RemoteException` for the unknown method.
 - `TranscriberCapabilities.modelReady` — false when the service still needs to fetch a model, so the
   first request will be slow or may fail with `MODEL_NOT_AVAILABLE`.
 - `TranscriberCapabilities.streaming` — whether `openStream` may be called at all.
+- `TranscriberCapabilities.modelName` — optional human-readable name of the selected model at the
+  time of the query. Leave it null if unknown or private. Never include a path, URI, endpoint
+  configuration or credentials. The selection can change before a request runs, so clients cannot
+  use this label to identify the model that processed a particular recording.
 
 A file's audio is passed as a `ParcelFileDescriptor`, never as a path: the transcriber runs in its
 own sandbox and cannot open the client's private files by name. The **client** owns the descriptor
@@ -201,6 +205,9 @@ Version 5 appended `startMs` and `endMs` to `TranscriptionRequest` — so a vers
 working against a version 5 service untouched (reading 0, the whole file), and a version 5 client
 sending a range to a version ≤4 service simply gets the whole file back, because the older service
 stops reading before the trailing fields. No capability check is needed in either direction.
+
+Version 6 appends `modelName` to `TranscriberCapabilities`. Older clients skip the field.
+New clients read null from older services.
 
 Bump `contractVersion` whenever anything is appended.
 

@@ -347,6 +347,7 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         capabilities.autoDetectLanguage = info?.languageDetect ?: true
         capabilities.cancellable = true
         capabilities.modelReady = activeFile != null
+        capabilities.modelName = ModelCatalog.publicModelName(activeFile)
         capabilities.streaming = true
         return capabilities
     }

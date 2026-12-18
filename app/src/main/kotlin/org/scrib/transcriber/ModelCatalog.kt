@@ -75,6 +75,9 @@ object ModelCatalog {
 
     fun byFileName(fileName: String): WhisperModel? = MODELS.firstOrNull { it.fileName == fileName }
 
+    // Only catalog labels are public. Imported filenames and document URIs can be private.
+    fun publicModelName(fileName: String?): String? = fileName?.let { byFileName(it)?.displayName }
+
     fun isEnglishOnly(fileName: String): Boolean {
         val name = fileName.lowercase()
         if (name.contains(".en-") || name.contains(".en.") || name.endsWith(".en.bin")) {

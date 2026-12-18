@@ -261,6 +261,7 @@ internal class TinyAsrTranscriptionEngine(private val app: Context) : Transcript
         autoDetectLanguage = true
         cancellable = true
         modelReady = TinyAsrAssets.ready(app)
+        modelName = if (modelReady) TinyAsrAssets.catalogEntry.displayName else null
         streaming = true
     }
 
