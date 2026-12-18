@@ -4,11 +4,9 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
-import org.opentranscribe.api.ErrorType
 import org.opentranscribe.api.ITranscriptionCallback
 import org.opentranscribe.api.StreamRequest
 import org.opentranscribe.api.TranscriberCapabilities
-import org.opentranscribe.api.TranscriptionRequest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -23,49 +21,20 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
     @Volatile
     private var loadedPath: String? = null
 
-    override fun transcribe(
-        audio: ParcelFileDescriptor,
-        request: TranscriptionRequest?,
-        callback: ITranscriptionCallback,
-        cancellation: CancellationToken
-    ) {
-        try {
-            val range = request.rangeOrNull()
-            val segments = transcribeToSegments(
-                audio,
-                request?.languageHint,
-                cancellation,
-                onPartial = { partial ->
-                    try {
-                        callback.onTranscriptionProgress(partial)
-                    } catch (ignore: Exception) {
-                    }
-                },
-                range = range
-            ).filterOverlapping(range)
-            callback.emitSegments(segments)
-            callback.onTranscriptionResult(segments.format(TranscriptFormat.TXT))
-        } catch (e: CancelledException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.CANCELLED))
-        } catch (e: ModelNotAvailableException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.MODEL_NOT_AVAILABLE))
-        } catch (e: DecodeException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.DECODE_FAILED, e.message))
-        } catch (e: Throwable) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.UNEXPECTED, e.message))
-        }
-    }
-
-    override fun openStream(request: StreamRequest?, callback: ITranscriptionCallback): AudioStream =
+    override fun openStream(
+        request: StreamRequest?, callback: ITranscriptionCallback, selection: SelectedModel?
+    ): AudioStream =
         AudioStream(request, callback) { samples, sampleCount, language, prompt, cancellation ->
             val abort = TranscribeAbort.create()
             try {
                 cancellation.onCancel { abort.cancel() }
-                val live = session()
-                val audio = RunAudio.whole(samples, sampleCount)
-                val text = runUtterance(live, model()!!.info, audio, 0, sampleCount, language, abort).text
-                val spoken = live.detectedLanguage ?: language
-                TranscribedSegment(Dictionary.applyReplacements(appContext, text), spoken)
+                synchronized(this) {
+                    val live = session(selection?.file)
+                    val audio = RunAudio.whole(samples, sampleCount)
+                    val text = runUtterance(live, checkNotNull(model).info, audio, 0, sampleCount, language, abort).text
+                    val spoken = live.detectedLanguage ?: language
+                    TranscribedSegment(Dictionary.applyReplacements(appContext, text), spoken)
+                }
             } finally {
                 abort.close()
             }
@@ -78,7 +47,8 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit,
-        range: AudioRange?
+        range: AudioRange?,
+        selection: SelectedModel?
     ): List<TranscriptSegment> {
         try {
             if (cancellation.isCancelled) {
@@ -120,6 +90,7 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
                 }
                 return try {
                     transcribePcm(
+                        selection?.file,
                         pcm,
                         languageHint,
                         cancellation,
@@ -163,7 +134,9 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         }
     }
 
+    @Synchronized
     private fun transcribePcm(
+        selected: ModelManager.ActiveModel?,
         pcm: DecodedAudio,
         languageHint: String?,
         cancellation: CancellationToken,
@@ -179,12 +152,12 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
             if (cancellation.isCancelled) {
                 throw CancelledException()
             }
-            val activeKey = ModelManager.activeModelKey(appContext) ?: throw ModelNotAvailableException()
-            val alreadyLoaded = loadedPath == activeKey && session != null
+            val active = selected ?: ModelManager.openActiveModel(appContext) ?: throw ModelNotAvailableException()
+            val alreadyLoaded = loadedPath == active.key && session != null
             val beforeLoad = processMemory(appContext)
             val loadStartedAt = SystemClock.elapsedRealtime()
-            val live = session()
-            val info = model()!!.info
+            val live = session(active)
+            val info = checkNotNull(model).info
             val modelLoadMs = if (alreadyLoaded) 0L else SystemClock.elapsedRealtime() - loadStartedAt
             val hinted = languageHint?.takeIf { it.isNotEmpty() && it in info.languages }
             val afterLoad = processMemory(appContext)
@@ -195,7 +168,7 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
                     modelMemoryDeltaMb = if (alreadyLoaded) 0 else maxOf(0, afterLoad.pssMb - beforeLoad.pssMb)
                 )
             )
-            val audio = runAudio(pcm, info, rangeStartMs)
+            val audio = runAudio(pcm, info, rangeStartMs, active.path)
             val window = windowSamples(info)
             onRecognitionStart()
             if (window in 1 until audio.sampleCount) {
@@ -267,9 +240,9 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         return finishSegments(segments, emptyList())
     }
 
-    private fun runAudio(pcm: DecodedAudio, info: TranscribeModelInfo, rangeStartMs: Long): RunAudio {
+    private fun runAudio(pcm: DecodedAudio, info: TranscribeModelInfo, rangeStartMs: Long, modelPath: String): RunAudio {
         val path = ModelManager.vadModelPath(appContext)
-        if (path == null || info.streaming || !ModelManager.activeModelUsesVad(appContext)) {
+        if (path == null || info.streaming || !TranscribeModel.usesVad(modelPath)) {
             return RunAudio.whole(pcm.samples, pcm.sampleCount, rangeStartMs)
         }
         val vad = TranscribeVad.open(path) ?: return RunAudio.whole(pcm.samples, pcm.sampleCount, rangeStartMs)
@@ -338,7 +311,7 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
 
     override fun capabilities(): TranscriberCapabilities {
         val activeFile = ModelManager.activeFileName(appContext)
-        val info = loadedModelInfo()
+        val info = if (loadedPath == ModelManager.activeModelKey(appContext)) loadedModelInfo() else null
         val capabilities = TranscriberCapabilities()
         capabilities.contractVersion = TranscriptionEngine.CONTRACT_VERSION
         capabilities.engineId = ENGINE_ID
@@ -364,27 +337,16 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         null
     }
 
-    @Synchronized
-    private fun session(): TranscribeSession {
-        session?.let { return it }
-        val loaded = model()
-        return loaded.openSession(CpuConfig.preferredThreadCount).also { session = it }
-    }
-
-    @Synchronized
-    private fun model(): TranscribeModel {
-        val key = ModelManager.activeModelKey(appContext) ?: throw ModelNotAvailableException()
-        model?.let {
-            if (loadedPath == key) {
-                return it
-            }
+    // Called with this engine locked through the entire native operation. A model
+    // switch must never release the session while another file or stream uses it.
+    private fun session(selected: ModelManager.ActiveModel?): TranscribeSession {
+        val active = selected ?: ModelManager.openActiveModel(appContext) ?: throw ModelNotAvailableException()
+        if (loadedPath != active.key) {
             releaseModel()
+            model = TranscribeModel.load(active.path)
+            loadedPath = active.key
         }
-        val active = ModelManager.openActiveModel(appContext) ?: throw ModelNotAvailableException()
-        val loaded = TranscribeModel.load(active.path)
-        model = loaded
-        loadedPath = active.key
-        return loaded
+        return session ?: checkNotNull(model).openSession(CpuConfig.preferredThreadCount).also { session = it }
     }
 
     // internal only so the range re-base stays unit-testable without a loaded model.

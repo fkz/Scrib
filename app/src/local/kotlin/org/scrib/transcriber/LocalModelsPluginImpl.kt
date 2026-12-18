@@ -11,8 +11,12 @@ class LocalModelsPluginImpl : LocalModelsPlugin {
     private var tinyAsr: TinyAsrTranscriptionEngine? = null
 
     @Synchronized
-    override fun engine(context: Context): TranscriptionEngine {
-        if (TinyAsrAssets.isSelectedName(ModelManager.activeFileName(context))) {
+    override fun engine(context: Context): TranscriptionEngine =
+        engineFor(context, TinyAsrAssets.isSelectedName(ModelManager.activeFileName(context)))
+
+    @Synchronized
+    override fun engineFor(context: Context, tinyAsr: Boolean): TranscriptionEngine {
+        if (tinyAsr) {
             return tinyAsrEngine(context)
         }
         return engine ?: GgmlTranscriptionEngine(context.applicationContext).also { engine = it }

@@ -365,6 +365,8 @@ class ScribInputMethodService : InputMethodService() {
             }
         }
 
+        override fun onTranscriptionStats(stats: org.opentranscribe.api.TranscriptionStats?) = Unit
+
         override fun onTranscriptionError(error: TranscriptionError?) {
             val message = when (error?.type) {
                 ErrorType.CANCELLED -> null

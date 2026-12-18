@@ -4,11 +4,9 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import org.json.JSONArray
-import org.opentranscribe.api.ErrorType
 import org.opentranscribe.api.ITranscriptionCallback
 import org.opentranscribe.api.StreamRequest
 import org.opentranscribe.api.TranscriberCapabilities
-import org.opentranscribe.api.TranscriptionRequest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToLong
@@ -29,33 +27,9 @@ internal class TinyAsrTranscriptionEngine(private val app: Context) : Transcript
     private val lock = Any()
     private var model = 0L
 
-    override fun transcribe(
-        audio: ParcelFileDescriptor,
-        request: TranscriptionRequest?,
-        callback: ITranscriptionCallback,
-        cancellation: CancellationToken
-    ) {
-        try {
-            val range = request.rangeOrNull()
-            val segments = transcribeToSegments(
-                audio, request?.languageHint, cancellation,
-                onPartial = { runCatching { callback.onTranscriptionProgress(it) } },
-                range = range
-            ).filterOverlapping(range)
-            callback.emitSegments(segments)
-            callback.onTranscriptionResult(segments.format(TranscriptFormat.TXT))
-        } catch (e: CancelledException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.CANCELLED))
-        } catch (e: ModelNotAvailableException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.MODEL_NOT_AVAILABLE, e.message))
-        } catch (e: DecodeException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.DECODE_FAILED, e.message))
-        } catch (e: Exception) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.UNEXPECTED, e.message))
-        }
-    }
-
-    override fun openStream(request: StreamRequest?, callback: ITranscriptionCallback): AudioStream =
+    override fun openStream(
+        request: StreamRequest?, callback: ITranscriptionCallback, selection: SelectedModel?
+    ): AudioStream =
         AudioStream(request, callback) { samples, count, language, _, cancellation ->
             val (segments, detected) = synchronized(lock) {
                 val handle = requireModel(cancellation)
@@ -72,7 +46,8 @@ internal class TinyAsrTranscriptionEngine(private val app: Context) : Transcript
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit,
-        range: AudioRange?
+        range: AudioRange?,
+        selection: SelectedModel?
     ): List<TranscriptSegment> {
         try {
             checkCancellation(cancellation)

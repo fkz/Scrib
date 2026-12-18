@@ -179,6 +179,8 @@ class TestCommandsReceiver : BroadcastReceiver() {
                 log("api: segment $startMs-$endMs: $text")
             }
 
+            override fun onTranscriptionStats(stats: org.opentranscribe.api.TranscriptionStats?) = Unit
+
             override fun onTranscriptionError(error: org.opentranscribe.api.TranscriptionError?) {
                 log("api: error type=${error?.type} message=${error?.message}")
                 settle()

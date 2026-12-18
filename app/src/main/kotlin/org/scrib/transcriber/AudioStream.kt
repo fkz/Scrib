@@ -2,6 +2,7 @@ package org.scrib.transcriber
 
 import android.media.AudioFormat
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import org.opentranscribe.api.ErrorType
 import org.opentranscribe.api.ITranscriptionCallback
@@ -65,6 +66,9 @@ class AudioStream(
     private var blockFrames = 0
 
     // Worker thread only.
+    internal var selection: SelectedModel? = null
+    private var recognitionMs = 0L
+    private var segments = 0
     private val committed = StringBuilder()
     private var language: String?
     private var closed: () -> Unit = {}
@@ -142,6 +146,7 @@ class AudioStream(
     }
 
     private fun run() {
+        val started = SystemClock.elapsedRealtime()
         try {
             while (true) {
                 var length = 0
@@ -179,7 +184,14 @@ class AudioStream(
                     transcribeSegment(length, startSample)
                 }
                 if (last) {
-                    settle { callback.onTranscriptionResult(committed.toString()) }
+                    settle {
+                        val metrics = TranscriptionMetrics(
+                            audioDurationMs = consumedSamples * 1000L / SAMPLE_RATE,
+                            inferenceMs = recognitionMs
+                        )
+                        callback.emitStats(metrics.stats(selection, SystemClock.elapsedRealtime() - started, segments))
+                        callback.onTranscriptionResult(committed.toString())
+                    }
                     return
                 }
             }
@@ -201,7 +213,9 @@ class AudioStream(
 
     private fun transcribeSegment(length: Int, startSample: Long) {
         val prompt = committed.takeLast(PROMPT_CHARS).toString()
+        val start = SystemClock.elapsedRealtime()
         val result = transcriber.transcribe(segment, length, language, prompt, cancellation)
+        recognitionMs += SystemClock.elapsedRealtime() - start
         synchronized(lock) {
             if (cancelled) {
                 throw CancelledException()
@@ -211,6 +225,7 @@ class AudioStream(
         if (text.isEmpty()) {
             return
         }
+        segments++
         // Detecting per utterance lets a stream drift into another language mid-sentence.
         if (language == null) {
             language = result.language

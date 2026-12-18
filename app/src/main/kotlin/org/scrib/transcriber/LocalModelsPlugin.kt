@@ -8,6 +8,7 @@ import android.content.Context
 interface LocalModelsPlugin {
 
     fun engine(context: Context): TranscriptionEngine
+    fun engineFor(context: Context, tinyAsr: Boolean): TranscriptionEngine
     fun releaseModels()
 
     // Whether the silence-skipping model is worth handing to this file: a family that finds the

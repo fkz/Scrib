@@ -5,4 +5,5 @@ parcelable StreamRequest {
     int sampleRate;
     int channels;
     int maxSegmentDurationMs;
+    @nullable String modelId;
 }

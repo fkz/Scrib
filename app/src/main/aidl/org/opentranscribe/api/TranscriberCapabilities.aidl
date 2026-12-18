@@ -1,5 +1,7 @@
 package org.opentranscribe.api;
 
+import org.opentranscribe.api.TranscriptionModel;
+
 parcelable TranscriberCapabilities {
     int contractVersion;
     @nullable String engineId;
@@ -10,4 +12,7 @@ parcelable TranscriberCapabilities {
     boolean modelReady;
     boolean streaming;
     @nullable String modelName;
+    @nullable TranscriptionModel[] models;
+    @nullable String defaultModelId;
+    @nullable String[] allSupportedLanguages;
 }

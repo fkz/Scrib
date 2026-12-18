@@ -15,7 +15,7 @@ expected, not a bug: they are separately installable apps with different model s
 `getCapabilities()` is the way to tell them apart — a client that wants a specific model family can
 match on it instead of hardcoding a package name.
 
-Contract version: **6**
+Contract version: **7**
 
 ## Why this exists
 
@@ -78,6 +78,7 @@ oneway interface ITranscriptionCallback {
     void onTranscriptionResult(String text);
     void onTranscriptionSegment(long startMs, long endMs, String text);
     void onTranscriptionError(in TranscriptionError error);
+    void onTranscriptionStats(in TranscriptionStats stats);
 }
 ```
 
@@ -164,6 +165,45 @@ A file's audio is passed as a `ParcelFileDescriptor`, never as a path: the trans
 own sandbox and cannot open the client's private files by name. The **client** owns the descriptor
 and closes it once the request settles; the service must not use it afterwards.
 
+## Selecting a model
+
+Version 7 services may advertise an array of `TranscriptionModel` entries in
+`TranscriberCapabilities.models`. Each has an opaque, service-local `id`, an optional display
+`name`, an optional list of `supportedLanguages` and an `autoDetectLanguage` flag. Keep the ID
+together with the service component. Display names can change or repeat. A null language list
+means the model did not specify its languages.
+
+- `defaultModelId` identifies the current selection when known. The original top-level
+  `supportedLanguages` and `autoDetectLanguage` still describe that default.
+- `allSupportedLanguages` is the union of known language lists, or null if none are known.
+  Use the selected model's own list when choosing a hint.
+- Set `TranscriptionRequest.modelId` or `StreamRequest.modelId` to an advertised ID for just
+  that request. Null uses the current default when the worker starts the file or the service
+  opens the stream. This choice stays fixed through the request and never changes the app setting.
+- An unavailable explicit ID fails with `MODEL_NOT_AVAILABLE`. A rejected stream returns null.
+  Refresh capabilities after model changes. Check for version 7 and an advertised ID before
+  requesting a specific model, since older services ignore the field.
+
+Scrib lists installed local models. Listing models reads their metadata without loading weights.
+Imported files get opaque IDs and generic labels. Scrib Remote accepts only the default and
+does not disclose private endpoint settings or claim to know which weights a server used.
+
+## Completion statistics
+
+A service may send one `onTranscriptionStats` immediately before `onTranscriptionResult`.
+This optional callback is informational. Keep waiting for the terminal callback. A client
+updating its AIDL can implement the method as a no-op. Older clients skip it.
+
+- `modelId` and `modelName` identify the selection used for this request, independently of
+  later changes to the default. Either can be null when unknown or private.
+- `elapsedMs` measures wall time from worker start, excluding queue time. For streams it
+  includes waiting for input. `audioDurationMs` measures processed audio, including silence.
+- `decodeMs`, `modelLoadMs` and `inferenceMs` report available phase timings in milliseconds.
+  Zero can mean cached, below timer resolution or unavailable. For streams, inference time
+  sums the utterance processing calls including any loading. Phases need not add up to elapsed time.
+- `segmentCount` counts nonempty file segments or stream utterances. No statistics are required
+  for cancelled or failed work.
+
 ## Cancellation
 
 `ITranscriptionSession.cancel()` and `ITranscriptionStream.cancel()` must actually stop the work, not
@@ -208,6 +248,9 @@ stops reading before the trailing fields. No capability check is needed in eithe
 
 Version 6 appends `modelName` to `TranscriberCapabilities`. Older clients skip the field.
 New clients read null from older services.
+
+Version 7 appends model discovery fields, optional request model IDs and the one-way statistics
+callback. The existing transaction numbers and the semantics of a default request are unchanged.
 
 Bump `contractVersion` whenever anything is appended.
 

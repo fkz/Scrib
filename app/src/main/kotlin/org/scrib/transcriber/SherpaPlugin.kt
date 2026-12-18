@@ -9,6 +9,7 @@ interface SherpaPlugin {
     fun selectedId(context: Context): String?
 
     fun engine(context: Context): TranscriptionEngine
+    fun availableModels(context: Context): List<org.opentranscribe.api.TranscriptionModel>
 
     fun hasActiveModel(context: Context): Boolean
 

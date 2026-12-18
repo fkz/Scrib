@@ -7,6 +7,7 @@ import org.opentranscribe.api.StreamRequest
 import org.opentranscribe.api.TranscriberCapabilities
 import org.opentranscribe.api.TranscriptionError
 import org.opentranscribe.api.TranscriptionRequest
+import org.opentranscribe.api.TranscriptionStats
 
 data class TranscriptionMetrics(
     val audioDurationMs: Long = 0L,
@@ -29,13 +30,6 @@ data class TranscriptionMetrics(
 
 interface TranscriptionEngine {
 
-    fun transcribe(
-        audio: ParcelFileDescriptor,
-        request: TranscriptionRequest?,
-        callback: ITranscriptionCallback,
-        cancellation: CancellationToken
-    )
-
     // With a range, an engine that honors it decodes only [startMs, endMs) and returns segment
     // timestamps in ORIGINAL file time; an engine that ignores the range returns whole-file audio
     // and the run layer filters its output — which stays correct, only slower.
@@ -46,11 +40,14 @@ interface TranscriptionEngine {
         onProgress: (Int) -> Unit = {},
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit = {},
-        range: AudioRange? = null
+        range: AudioRange? = null,
+        selection: SelectedModel? = null
     ): List<TranscriptSegment>
 
     // The caller starts the returned stream and feeds it PCM as it is captured.
-    fun openStream(request: StreamRequest?, callback: ITranscriptionCallback): AudioStream
+    fun openStream(
+        request: StreamRequest?, callback: ITranscriptionCallback, selection: SelectedModel? = null
+    ): AudioStream
 
     // Hands the model's native memory back until the next request needs it. Blocks while a
     // transcription is running, so it does not belong on the main thread.
@@ -59,7 +56,7 @@ interface TranscriptionEngine {
     fun capabilities(): TranscriberCapabilities
 
     companion object {
-        const val CONTRACT_VERSION = 6
+        const val CONTRACT_VERSION = 7
 
         fun releaseAll(context: Context) {
             val app = context.applicationContext
@@ -167,5 +164,25 @@ fun ITranscriptionCallback.emitSegments(segments: List<TranscriptSegment>) {
             onTranscriptionSegment(segment.startMs, segment.endMs, text)
         } catch (ignore: Exception) {
         }
+    }
+}
+
+internal fun TranscriptionMetrics.stats(selection: SelectedModel?, elapsed: Long, count: Int) =
+    TranscriptionStats().also {
+        it.modelId = selection?.model?.id
+        it.modelName = selection?.model?.name
+        it.elapsedMs = elapsed
+        it.audioDurationMs = audioDurationMs
+        it.decodeMs = decodeMs
+        it.modelLoadMs = modelLoadMs
+        it.inferenceMs = inferenceMs
+        it.segmentCount = count
+    }
+
+// Optional oneway transaction. An old callback must still receive its terminal result.
+internal fun ITranscriptionCallback.emitStats(stats: TranscriptionStats) {
+    try {
+        onTranscriptionStats(stats)
+    } catch (ignore: Exception) {
     }
 }

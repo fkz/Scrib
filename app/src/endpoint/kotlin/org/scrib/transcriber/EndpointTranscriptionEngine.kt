@@ -5,11 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
-import org.opentranscribe.api.ErrorType
 import org.opentranscribe.api.ITranscriptionCallback
 import org.opentranscribe.api.StreamRequest
 import org.opentranscribe.api.TranscriberCapabilities
-import org.opentranscribe.api.TranscriptionRequest
 
 class EndpointTranscriptionEngine(
     private val appContext: Context,
@@ -25,40 +23,9 @@ class EndpointTranscriptionEngine(
     private val target: String
         get() = "${settings.provider} ${settings.host} model=${settings.model}"
 
-    override fun transcribe(
-        audio: ParcelFileDescriptor,
-        request: TranscriptionRequest?,
-        callback: ITranscriptionCallback,
-        cancellation: CancellationToken
-    ) {
-        try {
-            val range = request.rangeOrNull()
-            val segments = transcribeToSegments(
-                audio,
-                request?.languageHint,
-                cancellation,
-                onPartial = { partial ->
-                    try {
-                        callback.onTranscriptionProgress(partial)
-                    } catch (ignore: Exception) {
-                    }
-                },
-                range = range
-            ).filterOverlapping(range)
-            callback.emitSegments(segments)
-            callback.onTranscriptionResult(segments.format(TranscriptFormat.TXT))
-        } catch (e: CancelledException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.CANCELLED))
-        } catch (e: ModelNotAvailableException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.MODEL_NOT_AVAILABLE, e.message))
-        } catch (e: DecodeException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.DECODE_FAILED, e.message))
-        } catch (e: Throwable) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.UNEXPECTED, e.message))
-        }
-    }
-
-    override fun openStream(request: StreamRequest?, callback: ITranscriptionCallback): AudioStream {
+    override fun openStream(
+        request: StreamRequest?, callback: ITranscriptionCallback, selection: SelectedModel?
+    ): AudioStream {
         val language = request?.languageHint?.takeIf { it.isNotEmpty() }
         return AudioStream(request, callback) { samples, sampleCount, _, prompt, _ ->
             val wav = WavWriter.encode(samples, sampleCount, SAMPLE_RATE)
@@ -79,7 +46,8 @@ class EndpointTranscriptionEngine(
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit,
-        range: AudioRange?
+        range: AudioRange?,
+        selection: SelectedModel?
     ): List<TranscriptSegment> {
         val startedAt = SystemClock.elapsedRealtime()
         try {
@@ -161,6 +129,7 @@ class EndpointTranscriptionEngine(
         capabilities.contractVersion = TranscriptionEngine.CONTRACT_VERSION
         capabilities.engineId = ENGINE_ID
         capabilities.engineVersion = ENGINE_VERSION
+        capabilities.modelReady = settings.isComplete
         capabilities.streaming = true
         return capabilities
     }

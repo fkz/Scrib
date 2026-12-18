@@ -9,11 +9,9 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
-import org.opentranscribe.api.ErrorType
 import org.opentranscribe.api.ITranscriptionCallback
 import org.opentranscribe.api.StreamRequest
 import org.opentranscribe.api.TranscriberCapabilities
-import org.opentranscribe.api.TranscriptionRequest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -33,52 +31,24 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
     @Volatile
     private var loadedLanguage: String? = null
 
-    override fun transcribe(
-        audio: ParcelFileDescriptor,
-        request: TranscriptionRequest?,
-        callback: ITranscriptionCallback,
-        cancellation: CancellationToken
-    ) {
-        try {
-            val range = request.rangeOrNull()
-            val segments = transcribeToSegments(
-                audio,
-                request?.languageHint,
-                cancellation,
-                onPartial = { partial ->
-                    try {
-                        callback.onTranscriptionProgress(partial)
-                    } catch (ignore: Exception) {
-                    }
-                },
-                range = range
-            ).filterOverlapping(range)
-            callback.emitSegments(segments)
-            callback.onTranscriptionResult(segments.format(TranscriptFormat.TXT))
-        } catch (e: CancelledException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.CANCELLED))
-        } catch (e: ModelNotAvailableException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.MODEL_NOT_AVAILABLE, e.message))
-        } catch (e: DecodeException) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.DECODE_FAILED, e.message))
-        } catch (e: Throwable) {
-            callback.onTranscriptionError(transcriptionError(ErrorType.UNEXPECTED, e.message))
-        }
-    }
-
-    override fun openStream(request: StreamRequest?, callback: ITranscriptionCallback): AudioStream {
-        val language = request?.languageHint ?: activeLanguage()
+    override fun openStream(
+        request: StreamRequest?, callback: ITranscriptionCallback, selection: SelectedModel?
+    ): AudioStream {
+        val info = selectedInfo(selection)
+        val language = request?.languageHint ?: info.languages?.singleOrNull()
         return AudioStream(request, callback) { samples, sampleCount, _, _, _ ->
             val text = Dictionary.applyReplacements(
-                appContext, decodeWindow(copyWindow(samples, 0, sampleCount), request?.languageHint)
+                appContext, decodeWindow(info, copyWindow(samples, 0, sampleCount), request?.languageHint)
             )
             Log.d(TAG, "stream chunk: $sampleCount samples -> ${text.length} chars")
             TranscribedSegment(text, language)
         }
     }
 
-    private fun activeLanguage(): String? =
-        activeModelInfo()?.languages?.singleOrNull()
+    private fun selectedInfo(selection: SelectedModel?): SherpaModelInfo {
+        val id = selection?.sherpaId ?: ModelManager.activeFileName(appContext) ?: throw ModelNotAvailableException()
+        return SherpaModel.byId(appContext, id) ?: throw ModelNotAvailableException()
+    }
 
     override fun transcribeToSegments(
         audio: ParcelFileDescriptor,
@@ -87,7 +57,8 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit,
-        range: AudioRange?
+        range: AudioRange?,
+        selection: SelectedModel?
     ): List<TranscriptSegment> {
         try {
             if (cancellation.isCancelled) {
@@ -108,6 +79,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
                 // The recognizer only saw the range's audio, so its timestamps count from the
                 // range's start; adding it once puts them back in original file time.
                 return transcribePcm(
+                    selectedInfo(selection),
                     pcm.samples,
                     pcm.sampleCount,
                     languageHint,
@@ -130,6 +102,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
     }
 
     private fun transcribePcm(
+        info: SherpaModelInfo,
         samples: ByteBuffer,
         sampleCount: Int,
         languageHint: String?,
@@ -143,7 +116,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         if (cancellation.isCancelled) {
             throw CancelledException()
         }
-        val inferenceStartedAt = SystemClock.elapsedRealtime()
+        var inferenceStartedAt = SystemClock.elapsedRealtime()
         var modelLoadMs = 0L
         var modelPssMb = 0
         var modelMemoryDeltaMb = 0
@@ -164,7 +137,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             val beforeLoad = processMemory(appContext)
             val modelLoadStartedAt = SystemClock.elapsedRealtime()
             val alreadyLoaded = synchronized(nativeLock) {
-                ensureRecognizerLocked(languageHint)
+                ensureRecognizerLocked(info, languageHint)
             }
             val afterLoad = processMemory(appContext)
             modelLoadMs = if (alreadyLoaded) 0L else SystemClock.elapsedRealtime() - modelLoadStartedAt
@@ -177,11 +150,12 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
                     modelMemoryDeltaMb = modelMemoryDeltaMb
                 )
             )
+            inferenceStartedAt = SystemClock.elapsedRealtime()
             val vadPath = ModelManager.sherpaVadModelPath(appContext)
             return if (vadPath != null && sampleCount > WINDOW_SAMPLES) {
-                transcribeWithVad(samples, sampleCount, vadPath, languageHint, cancellation, ::reportProgress, onPartial)
+                transcribeWithVad(info, samples, sampleCount, vadPath, languageHint, cancellation, ::reportProgress, onPartial)
             } else {
-                transcribeWindows(samples, sampleCount, languageHint, cancellation, ::reportProgress, onPartial)
+                transcribeWindows(info, samples, sampleCount, languageHint, cancellation, ::reportProgress, onPartial)
             }
         } finally {
             onMetrics(
@@ -198,6 +172,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
     }
 
     private fun transcribeWindows(
+        info: SherpaModelInfo,
         samples: ByteBuffer,
         sampleCount: Int,
         languageHint: String?,
@@ -215,7 +190,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             val offset = i * WINDOW_SAMPLES
             val length = minOf(WINDOW_SAMPLES, sampleCount - offset)
             val text = Dictionary.applyReplacements(
-                appContext, decodeWindow(copyWindow(samples, offset, length), languageHint)
+                appContext, decodeWindow(info, copyWindow(samples, offset, length), languageHint)
             )
             if (text.isNotEmpty()) {
                 val startMs = offset.toLong() * 1000 / SAMPLE_RATE
@@ -236,6 +211,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
     }
 
     private fun transcribeWithVad(
+        info: SherpaModelInfo,
         samples: ByteBuffer,
         sampleCount: Int,
         vadPath: String,
@@ -256,7 +232,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             )
         } catch (e: Throwable) {
             Log.w(TAG, "Sherpa VAD could not load", e)
-            return transcribeWindows(samples, sampleCount, languageHint, cancellation, onProgress, onPartial)
+            return transcribeWindows(info, samples, sampleCount, languageHint, cancellation, onProgress, onPartial)
         }
         val segments = ArrayList<TranscriptSegment>()
         val speech = ArrayList<SpeechSpan>()
@@ -266,7 +242,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             if (samples.isEmpty()) {
                 return
             }
-            val text = Dictionary.applyReplacements(appContext, decodeWindow(samples, languageHint))
+            val text = Dictionary.applyReplacements(appContext, decodeWindow(info, samples, languageHint))
             if (text.isEmpty()) {
                 return
             }
@@ -323,10 +299,9 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         return finishSegments(segments, speech)
     }
 
-    private fun decodeWindow(samples: FloatArray, languageHint: String? = null): String {
+    private fun decodeWindow(info: SherpaModelInfo, samples: FloatArray, languageHint: String? = null): String {
         synchronized(nativeLock) {
-            val info = activeModelInfo() ?: throw ModelNotAvailableException()
-            ensureRecognizerLocked(languageHint)
+            ensureRecognizerLocked(info, languageHint)
             if (SherpaModel.isStreaming(info.modelType)) {
                 val active = onlineRecognizer ?: throw ModelNotAvailableException()
                 val stream = active.createStream()
@@ -413,9 +388,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         null
     }
 
-    private fun ensureRecognizerLocked(languageHint: String? = null): Boolean {
-        val info = activeModelInfo()
-            ?: throw ModelNotAvailableException()
+    private fun ensureRecognizerLocked(info: SherpaModelInfo, languageHint: String?): Boolean {
         val dir = SherpaModel.dirFor(appContext, info.id)
         if (!SherpaModel.isComplete(dir, info)) {
             throw ModelNotAvailableException("Sherpa model files are incomplete")

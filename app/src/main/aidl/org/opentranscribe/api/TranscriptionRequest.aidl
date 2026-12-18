@@ -6,4 +6,5 @@ parcelable TranscriptionRequest {
     @nullable String languageHint;
     long startMs;
     long endMs;
+    @nullable String modelId;
 }

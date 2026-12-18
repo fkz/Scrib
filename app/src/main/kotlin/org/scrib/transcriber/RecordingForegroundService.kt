@@ -152,6 +152,8 @@ class RecordingForegroundService : Service() {
             }
         }
 
+        override fun onTranscriptionStats(stats: org.opentranscribe.api.TranscriptionStats?) = Unit
+
         override fun onTranscriptionError(error: TranscriptionError?) {
             main.post {
                 if (take === current) settle(

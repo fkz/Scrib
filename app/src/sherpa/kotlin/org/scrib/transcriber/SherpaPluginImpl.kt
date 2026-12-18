@@ -79,6 +79,12 @@ class SherpaPluginImpl : SherpaPlugin {
     override fun engine(context: Context): TranscriptionEngine =
         SherpaTranscriptionEngine.getInstance(context.applicationContext)
 
+    override fun availableModels(context: Context) = SherpaModel.list(context)
+        .filter { SherpaModel.isComplete(SherpaModel.dirFor(context, it.id), it) }
+        .map { info ->
+            transcriptionModel("sherpa:" + info.id, info.displayName, info.languages, info.languages?.size != 1)
+        }
+
     override fun hasActiveModel(context: Context): Boolean {
         val app = context.applicationContext
         val id = selectedId(app) ?: return false
